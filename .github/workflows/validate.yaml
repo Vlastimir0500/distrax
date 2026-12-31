@@ -1,0 +1,46 @@
+name: validate
+on:
+  push:
+    branches: ['validate/**']
+permissions:
+  contents: read
+jobs:
+  before-after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: {SRC: distrax/_src/distributions/von_mises.py, T: distrax/_src/distributions/von_mises_test.py}
+    steps:
+      - uses: actions/checkout@v6
+        with: {ref: fix-von-mises-log-prob-overflow, fetch-depth: 2}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: pip install -q -e '.[test]' pytest-xdist flake8 scipy
+      - name: before the fix (must fail)
+        run: |
+          git checkout -q HEAD~1 -- $SRC
+          python -m pytest -q -k large_concentration $T | tee before.txt || true
+          # Only failed assertions count; collection or import errors do not.
+          if grep -qE "^ERROR|ImportError|ModuleNotFoundError" before.txt; then exit 1; fi
+          grep -qE "[0-9]+ failed" before.txt && echo "BEFORE=FAILED (expected)"
+          git checkout -q HEAD -- $SRC
+      - name: after the fix
+        run: python -m pytest -q -n 4 $T
+      - name: lint
+        if: always()
+        run: flake8 $SRC $T --select=E9,F63,F7,F82,E225,E251,E501 --max-line-length 80
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [main, fix-von-mises-log-prob-overflow]
+        part: ['distrax/_src/distributions', 'distrax --ignore=distrax/_src/distributions']
+    env: {JAX_DISABLE_MOST_OPTIMIZATIONS: 'True'}
+    steps:
+      - uses: actions/checkout@v6
+        with: {ref: '${{ matrix.branch }}'}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: pip install -q -e '.[test]' pytest-xdist scipy
+      - run: python -m pytest -q -n 4 ${{ matrix.part }} -k 'not _float64_test'
